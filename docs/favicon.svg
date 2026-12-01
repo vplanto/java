@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .fg { stroke: #C2410C; }
+    @media (prefers-color-scheme: dark) {
+      .fg { stroke: #FB923C; }
+    }
+  </style>
+  <path class="fg" d="M11.5,9.5 C10,7.5 13,5.5 11.5,3.5" fill="none" stroke-width="2.1" stroke-linecap="round"/>
+  <path class="fg" d="M16.5,9.5 C15,7.5 18,5.5 16.5,3.5" fill="none" stroke-width="2.1" stroke-linecap="round"/>
+  <path class="fg" d="M6.5,13 H21.5 V19.5 A5.5,5.5 0 0,1 16,25 H12 A5.5,5.5 0 0,1 6.5,19.5 Z" fill="none" stroke-width="2.2" stroke-linejoin="round"/>
+  <path class="fg" d="M21.5,14.8 H24.4 A2.7,2.7 0 0,1 24.4,20.2 H21.5" fill="none" stroke-width="2.2" stroke-linecap="round"/>
+  <path class="fg" d="M5,28.5 Q14,30.2 23,28.5" fill="none" stroke-width="2.2" stroke-linecap="round"/>
+</svg>
