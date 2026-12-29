@@ -94,6 +94,12 @@ GET    /Books/list
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>2.8.5</version>
         </dependency>
+
+        <!-- Jakarta Bean Validation (@Valid, @NotBlank, @Positive) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
 ```
 
 Після цього оновіть конфігурацію Maven у вашій IDE (Reload Project), щоб завантажити нову залежність.
@@ -138,8 +144,21 @@ public record Loan(Long id, Long bookId, Long readerId, LocalDate dueDate) {}
 ```java
 package ua.edu.libraryservice.dto;
 
-public record LoanRequest(Long bookId, Long readerId) {}
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+
+public record LoanRequest(
+        @NotNull(message = "bookId is required")
+        @Positive(message = "bookId must be positive")
+        Long bookId,
+
+        @NotNull(message = "readerId is required")
+        @Positive(message = "readerId must be positive")
+        Long readerId
+) {}
 ```
+
+Анотації Jakarta Bean Validation (`@NotNull`, `@NotBlank`, `@Positive`, `@Email`) фіксують правила валідації безпосередньо на межі DTO — ще до того, як запит потрапить у сервісний шар. Для `Book` за аналогією додайте `@NotBlank` на `title` та `isbn`, якщо додаєте ендпоінт створення книги.
 
 **Важливо:** Продумайте поля для кожної сутності. Структура цих об'єктів — це ваш контракт із клієнтом.
 
@@ -207,6 +226,7 @@ public class BookController {
 ```java
 package ua.edu.libraryservice.controller;
 
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -226,7 +246,9 @@ public class LoanController {
     }
 
     @PostMapping
-    public ResponseEntity<Loan> createLoan(@RequestBody LoanRequest request, @RequestHeader("X-Auth-Token") String token) {
+    public ResponseEntity<Loan> createLoan(
+            @Valid @RequestBody LoanRequest request,
+            @RequestHeader("X-Auth-Token") String token) {
         if (token == null || !token.equals("test-token")) {
             throw new UnauthorizedException("Missing or invalid X-Auth-Token");
         }
@@ -383,6 +405,16 @@ public ResponseEntity<ApiError> handleUnauthorized(
 public ResponseEntity<ApiError> handleMissingHeader(
         org.springframework.web.bind.MissingRequestHeaderException ex, HttpServletRequest request) {
     return buildResponse(HttpStatus.BAD_REQUEST, "Контракт порушено: " + ex.getMessage(), request.getRequestURI());
+}
+
+// Обробка помилок валідації DTO (@Valid -> MethodArgumentNotValidException -> 400)
+@ExceptionHandler(org.springframework.web.bind.MethodArgumentNotValidException.class)
+public ResponseEntity<ApiError> handleValidation(
+        org.springframework.web.bind.MethodArgumentNotValidException ex, HttpServletRequest request) {
+    String details = ex.getBindingResult().getFieldErrors().stream()
+            .map(err -> err.getField() + ": " + err.getDefaultMessage())
+            .collect(java.util.stream.Collectors.joining("; "));
+    return buildResponse(HttpStatus.BAD_REQUEST, "Validation failed: " + details, request.getRequestURI());
 }
 
 private ResponseEntity<ApiError> buildResponse(HttpStatus status, String message, String path) {

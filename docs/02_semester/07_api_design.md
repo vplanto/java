@@ -98,11 +98,15 @@ DELETE /users/{id}     → видалити
 
 | Метод | Семантика | Idempotent? | Safe? |
 | :--- | :--- | :--- | :--- |
-| GET | Отримати ресурс | ✅ Так | ✅ Так |
-| POST | Створити ресурс | ❌ Ні | ❌ Ні |
-| PUT | Замінити ресурс повністю | ✅ Так | ❌ Ні |
-| PATCH | Частково оновити | ❌ Ні | ❌ Ні |
-| DELETE | Видалити | ✅ Так | ❌ Ні |
+| GET | Отримати ресурс | Так | Так |
+| HEAD | Отримати лише заголовки ресурсу (без тіла) | Так | Так |
+| OPTIONS | Дізнатися допустимі методи та правила взаємодії для ресурсу | Так | Так |
+| POST | Створити ресурс | Ні | Ні |
+| PUT | Замінити ресурс повністю | Так | Ні |
+| PATCH | Частково оновити | Ні | Ні |
+| DELETE | Видалити | Так | Ні |
+
+`HEAD` використовують для перевірки існування ресурсу, healthcheck-перевірок або читання метаданих (`Content-Length`, `ETag`, `Last-Modified`) без передавання великого тіла. `OPTIONS` браузер надсилає автоматично як preflight-запит перед крос-доменними зверненнями (CORS — див. розділ 7).
 
 **Idempotent** — повторний виклик дає той самий результат. `DELETE /users/1` викликаний двічі: перший раз видаляє, другий — 404. Кінцевий стан однаковий.
 
@@ -153,7 +157,9 @@ HTTP-коди — це частина контракту. Якщо ви пове
   401 Unauthorized   — відсутня або невірна авторизація (хто ви?)
   403 Forbidden      — авторизовано, але недостатньо прав (вам сюди не можна)
   404 Not Found      — ресурс за вказаним URL не існує
+  406 Not Acceptable — сервер не може віддати формат, вказаний у заголовку Accept
   409 Conflict       — конфлікт (наприклад, спроба створити юзера з існуючим email)
+  415 Unsupported Media Type — формат тіла запиту (Content-Type) не підтримується
   422 Unprocessable  — дані валідні синтаксично, але не проходять бізнес-правила
   429 Too Many Req.  — перевищено ліміт запитів (Rate Limiting)
 
@@ -341,6 +347,64 @@ GET /users/42?fields=user_id,first_name
 
 Це зменшує трафік і навантаження на серіалізацію без ускладнення архітектури переходом на GraphQL.
 
+### Фільтрація та сортування колекцій (Filtering & Sorting)
+
+Для списків ресурсів пагінацію майже завжди поєднують із фільтрацією та сортуванням через query-параметри:
+
+```http
+GET /orders?status=PENDING&min_total=500&sort=created_at:desc,id:asc&limit=20
+```
+
+<details markdown="1">
+<summary>Швидке питання: навіщо сортування на сервері, якщо клієнт може відсортувати масив у себе?</summary>
+
+1. **Пагінація без сортування не працює:** клієнт отримує лише одну сторінку (наприклад, 20 із 100 000 записів). Сортування на фронтенді впорядкує лише ці 20 записів, а не всю вибірку.
+2. **Детермінований порядок між сторінками:** без явного `ORDER BY` база даних не гарантує порядок рядків — один і той самий запис може потрапити і на 1-шу, і на 2-гу сторінку або взагалі випасти. Друге поле (`id:asc`) слугує *tie-breaker*, коли у кількох записів однаковий `created_at`.
+
+</details>
+
+У Spring Boot це зазвичай мапиться на `Pageable` / `Sort` (наприклад, `?sort=createdAt,desc`).
+
+**Практичне правило безпеки:** не передавайте ім'я поля сортування з query-параметра напряму в динамічний SQL/JPQL і не дозволяйте сортувати за довільною колонкою. На сервері має бути **явний whitelist** дозволених полів (наприклад, `created_at`, `total_price`, `id`):
+- невідоме поле повертає `400 Bad Request`, а не `500 Internal Server Error`;
+- індекси БД узгоджені з дозволеними полями, тож клієнт не зможе спровокувати full table scan.
+
+### Content Negotiation (`Accept` і `Content-Type`)
+
+Клієнт і сервер домовляються про формат представлення ресурсу через HTTP-заголовки:
+- **`Content-Type`** — у якому форматі клієнт *надсилає* тіло запиту (наприклад, `application/json`). Якщо сервер не підтримує цей формат — повертає **`415 Unsupported Media Type`**.
+- **`Accept`** — у якому форматі клієнт *хоче отримати* відповідь (наприклад, `application/json` або `text/csv` для експорту звіту). Якщо сервер не вміє віддати запитаний формат — повертає **`406 Not Acceptable`**.
+
+```http
+GET /api/v1/orders/export
+Accept: text/csv
+```
+
+Цей самий механізм лежить в основі header-версіонування (`Accept: application/vnd.myapi.v1+json`, див. розділ 8).
+
+### Базове HTTP-кешування (`Cache-Control`, `ETag` і `304 Not Modified`)
+
+Ідея проста: не пересилати JSON повторно, якщо дані не змінилися. Працюють два заголовки:
+- **`Cache-Control: max-age=60`** — «60 секунд можеш взагалі не питати сервер, бери зі свого кешу».
+- **`ETag: "v3"`** — «відбиток» версії ресурсу. Коли 60 секунд минули, клієнт питає сервер із заголовком `If-None-Match: "v3"`. Якщо дані ті самі — сервер повертає порожнє **`304 Not Modified`**, інакше — **`200 OK`** із новим тілом.
+
+```mermaid
+sequenceDiagram
+    participant C as Client (Cache)
+    participant S as Server
+
+    C->>S: GET /api/v1/books/42
+    S-->>C: 200 OK + Cache-Control: max-age=60 + ETag: "v3" + JSON
+    Note over C: 60 с клієнт бере дані з кешу без запитів
+
+    C->>S: GET /api/v1/books/42 (If-None-Match: "v3")
+    alt Дані не змінилися
+        S-->>C: 304 Not Modified (порожнє тіло)
+    else Дані оновилися
+        S-->>C: 200 OK + ETag: "v4" + новий JSON
+    end
+```
+
 ---
 
 ## 7. Авторизація: облікові дані, токени та заголовки
@@ -377,6 +441,43 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 **Bearer** — схема з OAuth 2.0: після слова `Bearer` іде сам токен. У корпоративних або legacy API інколи використовують інші префікси або власні заголовки, але принцип той самий: **секрет у заголовку або в захищеному каналі**, не в query-параметрах і не в path.
 
 > **Підсумок:** автентифікація «хто ви» — часто POST + тіло; авторизація «що вам дозволено» на кожному запиті — токен у `Authorization` (типово Bearer), а не пароль у URL.
+
+### CORS (Cross-Origin Resource Sharing)
+
+**Origin** визначається трійкою `протокол + домен + порт`. Коли веб-інтерфейс працює на `http://localhost:3000`, а Spring Boot API — на `http://localhost:8080`, для браузера це **різні origin**. За правилом **Same-Origin Policy** браузер блокує читання відповіді, доки сервер явно не дозволить це джерело.
+
+```mermaid
+flowchart LR
+    subgraph B["Browser"]
+        FE["Frontend (Origin A)<br/>http://localhost:3000"]
+        SOP{"Same-Origin Policy<br/>Origin A == Origin B?"}
+    end
+    API["Spring Boot API (Origin B)<br/>http://localhost:8080"]
+
+    FE -->|"fetch /api/v1/loans"| SOP
+    SOP -->|"Різні порти -> перевірка CORS"| API
+    API -->|"Access-Control-Allow-Origin:<br/>http://localhost:3000"| FE
+```
+
+Для нетривіальних запитів (`POST`/`PUT`/`DELETE` із JSON або заголовком `Authorization` / `X-Auth-Token`) браузер спершу автоматично виконує **preflight-запит `OPTIONS`**, і лише після дозволу надсилає основний запит:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (localhost:3000)
+    participant S as Spring Boot API (localhost:8080)
+
+    Note over B,S: 1. Preflight-перевірка (автоматично від браузера)
+    B->>S: OPTIONS /api/v1/loans<br/>Origin: http://localhost:3000<br/>Access-Control-Request-Method: POST<br/>Access-Control-Request-Headers: Authorization, Content-Type
+    S-->>B: 204 No Content<br/>Access-Control-Allow-Origin: http://localhost:3000<br/>Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE<br/>Access-Control-Allow-Headers: Authorization, Content-Type
+
+    Note over B,S: 2. Основний запит (якщо preflight дозволено)
+    B->>S: POST /api/v1/loans<br/>Origin: http://localhost:3000 + Authorization + JSON
+    S-->>B: 201 Created + Access-Control-Allow-Origin: http://localhost:3000
+```
+
+**Дві типові помилки початківців:**
+- Вважати CORS «захистом API від зловмисників». Насправді CORS перевіряє лише **браузер**; `curl`, Postman або серверний скрипт спокійно викличуть ендпоінт напряму. CORS не замінює автентифікацію та авторизацію.
+- Ставити `Access-Control-Allow-Origin: *` разом із передаванням cookies / credentials — браузер відхилить таку конфігурацію. Для продакшену вказують явний список довірених origin (у Spring Boot — через `CorsConfigurationSource` або `@CrossOrigin`).
 
 ---
 
